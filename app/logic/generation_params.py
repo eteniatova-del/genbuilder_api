@@ -64,6 +64,16 @@ class GenParams(BaseModel):
     """Intra-block road scheme: minimal = shortest tree of fire access roads, dead ends only up to 150 m (SP 42, 8.49); loop = every dead end is closed by a second exit to the street (looped scheme, methodical guideline, secondary source)."""
     norm_mode: Literal["extended", "strict"] = "extended"
     """Reporting mode: extended = checks based on secondary sources and assumptions count as passed; strict = only checks based on a verified SP 42 text count as passed, the rest are reported as unverified."""
+    fire_corridor_reserve: bool = False
+    """True: buildings are set back from their plot boundary by margin(h) = minimum wall gap + half of the fire road width for the building height (SP 4.13130 p. 8.1.4, 8.1.6; app/logic/corridors.py), so that a fire access road with normative wall gaps fits between neighbouring buildings; service buildings are kept the same distance from residential ones. Reduces the achievable density. False: fixed INNER_BORDER (as before)."""
+    fire_corridor_reserve_services: bool = True
+    """Only with fire_corridor_reserve: also keep service buildings away from residential ones by the reserved corridor. False: services are placed into the free area as before (they may then stand closer than a fire road allows)."""
+    service_grid_fallback: bool = False
+    """False by default (opt-in). True: if random sampling finds no service plot, scan a regular grid (step 5 m) with the smallest plot of the project before giving up."""
+    service_site_reserve: bool = False
+    """False by default (opt-in). True: if some services found no space, residential buildings are generated again on blocks with sites cut out for the missing services (service_reserve.py); the second layout is kept only if it places more service types."""
+    service_exclude_unservable_courts: bool = False
+    """False by default (opt-in). True: service building projects with a courtyard/notch into which a fire access road cannot fit (inscribed circle of the notch between the minimum courtyard size and 2 x (SP 4.13130 p. 8.1.6 wall gap + road corner margin)) are not used; the norm (SP 4.13130 p. 8.1.9) requires a road into such a courtyard, and the road engine cannot enter it. If every project of a service type would be excluded, the type keeps all its projects."""
     service_projects_file: str = str( Path(__file__).resolve().parent / "service_projects.geojson")
     """path to service projects file with geometry and plot/building parameters"""
     seed: Optional[int] = None

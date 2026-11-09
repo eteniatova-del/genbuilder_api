@@ -13,3 +13,7 @@ gpu_access
 *Identifier
 *.log
 runtime_config/
+
+# локальные запуски (local_run)
+/local_run/out/
+/local_run/experiments/_adaptive/

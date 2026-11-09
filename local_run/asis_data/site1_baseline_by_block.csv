@@ -1,0 +1,4 @@
+﻿source,res_target,dens,dfg,runtime_s_median,buildings,footprint_m2_total,coverage_ratio,building_area_total,far,living_area_total,residents_total,floors_median,buildings_per_km2,residents_per_km2,living_area_per_km2,attainment_residents_mean,territory,area_m2
+as_is,,,,,36,31019.7,0.165,168002.2,0.895,,7131.0,5.0,191.763,37985.1,,,B015,187731.6
+as_is,,,,,45,36061.3,0.186,299645.0,1.548,,11478.0,5.0,232.446,59289.2,,,B019,193593.5
+as_is,,,,,81,67081.0,0.176,467647.2,1.226,,18609.0,5.0,212.417,48800.9,,,site1_total,381325.2

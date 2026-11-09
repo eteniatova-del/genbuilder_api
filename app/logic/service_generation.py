@@ -183,7 +183,67 @@ class ServiceGenerator:
             raise ValueError(f"Columns are missing: {missing}.")
 
         projects_gdf = projects_gdf[expected_cols]
+        if getattr(self.generation_parameters, "service_exclude_unservable_courts", False):
+            projects_gdf = self._drop_unservable_court_projects(projects_gdf)
         return projects_gdf
+
+    def _with_corridor_reserve(self, occupied: gpd.GeoDataFrame, projects: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+        """При fire_corridor_reserve расширяет занятые контуры так, чтобы зазор до здания сервиса был не меньше
+        margin(h_жилого) + margin(h_сервиса) (corridors.py), с учётом отступа INNER_BORDER внутри участка сервиса."""
+        gp = self.generation_parameters
+        if not getattr(gp, "fire_corridor_reserve", False) or not getattr(gp, "fire_corridor_reserve_services", True) or occupied is None or occupied.empty:
+            return occupied
+        from app.logic.corridors import corridor_margin
+        fh = float(getattr(gp, "floor_height_m", 3.0))
+        try:
+            svc_floors = float(projects["floors_count"].max())
+        except Exception:
+            svc_floors = 5.0
+        m_svc = corridor_margin(svc_floors * fh)
+        out = occupied.copy()
+        geoms = []
+        for g, fl in zip(out.geometry, out["floors_count"] if "floors_count" in out.columns else [None] * len(out)):
+            try:
+                h = float(fl) * fh
+                if h != h or h <= 0:
+                    h = 5 * fh
+            except (TypeError, ValueError):
+                h = 5 * fh
+            buf = max(corridor_margin(h) + m_svc - float(gp.INNER_BORDER), 0.0)
+            geoms.append(g.buffer(buf) if g is not None and not g.is_empty else g)
+        out["geometry"] = geoms
+        return out
+
+    @staticmethod
+    def _drop_unservable_court_projects(projects_gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+        """Исключает проекты зданий с выемкой, в которую пожарный проезд не помещается (СП 4.13130 п. 8.1.6, 8.1.9).
+
+        Выемка (замыкание контура на COURT_CLOSING_M) с вписанным кругом от COURT_MIN_DIAM_M и меньше 2·(отступ от стены + запас на поворот)
+        считается двором (п. 8.1.9), в который растровый поиск проездов войти не может: здание заведомо даст нарушение проверки.
+        Если для типа услуги исключались бы все проекты, тип сохраняет все проекты."""
+        from shapely import maximum_inscribed_circle
+        from app.logic.fire_checks import COURT_CLOSING_M, COURT_MIN_DIAM_M, find_courtyards
+        from app.logic.roads import RoadParams
+
+        rp = RoadParams()
+        need_d = 2.0 * (rp.wall_gap_low[0] + max(w for _, w in rp.fire_width) / 2.0 * 2 ** 0.5)
+        local = projects_gdf.to_crs(projects_gdf.estimate_utm_crs())
+        bad = []
+        for geom in local.geometry:
+            courts = find_courtyards([geom])
+            bad.append(any(2.0 * maximum_inscribed_circle(c, tolerance=0.5).length < need_d for c in courts))
+        projects_gdf = projects_gdf.assign(_unservable=bad)
+        keep = []
+        for svc, grp in projects_gdf.groupby("service"):
+            good = grp[~grp["_unservable"]]
+            if len(good) < len(grp):
+                logger.info(
+                    f"ServiceGenerator: service '{svc}': excluded projects with unservable courtyard "
+                    f"{list(grp[grp['_unservable']]['type_id'])}, kept {list(good['type_id']) or list(grp['type_id'])}"
+                )
+            keep.append(good if len(good) else grp)
+        out = pd.concat(keep) if keep else projects_gdf
+        return out.drop(columns="_unservable").sort_index()
 
     @staticmethod
     def _get_block_free_area(
@@ -312,6 +372,32 @@ class ServiceGenerator:
                     continue
 
             return rect_shifted
+
+        if getattr(self.generation_parameters, "service_grid_fallback", False):
+            # Random search did not find a site: scan a regular grid with the smallest allowed plot.
+            step = 5.0
+            prep = poly
+            try:
+                from shapely.prepared import prep as _prep
+                prep = _prep(poly)
+            except Exception:
+                pass
+            for angle in angle_candidates:
+                rect0 = rotate(box(-len_min / 2.0, -wid_min / 2.0, len_min / 2.0, wid_min / 2.0),
+                               angle, origin=(0, 0), use_radians=False)
+                nx = int((maxx - minx) / step) + 1
+                ny = int((maxy - miny) / step) + 1
+                for ix in range(nx):
+                    for iy in range(ny):
+                        cand = translate(rect0, xoff=minx + ix * step, yoff=miny + iy * step)
+                        if not prep.contains(cand):
+                            continue
+                        if (existing_centroids and min_dist_between_centers
+                                and min_dist_between_centers > 0.0
+                                and any(cand.centroid.distance(c) < min_dist_between_centers
+                                        for c in existing_centroids)):
+                            continue
+                        return cand
 
         return None
 
@@ -550,7 +636,7 @@ class ServiceGenerator:
             # are cadastral/algorithmic allocations, not occupied geometry; if
             # they are subtracted here, service placement sees no usable area.
             # Only generated building footprints are physical obstacles.
-            free_area = self._get_block_free_area(block_geom, occupied_block)
+            free_area = self._get_block_free_area(block_geom, self._with_corridor_reserve(occupied_block, projects_local))
             block_state[block_id] = {"angle": block_angle, "zone": zone_id}
             block_state[block_id]["free"] = free_area
             if free_area.is_empty:

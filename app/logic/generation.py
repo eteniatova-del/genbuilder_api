@@ -722,6 +722,78 @@ class Genbuilder:
                             "count={}",
                             len(residential_services)
                         )
+                        if (
+                            getattr(new_parameters, "service_site_reserve", False)
+                            and service_diagnostics.get("services_unplaced", 0) > 0
+                        ):
+                            from app.logic.service_reserve import plan_reserved_sites
+                            from shapely.ops import unary_union as _uu
+                            unplaced_names = list(
+                                service_diagnostics.get("unplaced_by_reason", {}).get("no_space", [])
+                            )
+                            cap_by_service = {
+                                n: max(float(service_diagnostics.get("capacity_unplaced", 0.0)), 1.0)
+                                for n in unplaced_names
+                            }
+                            projects_utm = await asyncio.to_thread(
+                                self.residential_service_generator.load_service_projects
+                            )
+                            projects_utm = projects_utm.to_crs(utm)
+                            sites = await asyncio.to_thread(
+                                plan_reserved_sites,
+                                res_blocks,
+                                projects_utm,
+                                cap_by_service,
+                                self.residential_service_generator._compute_main_axis_angle,
+                            )
+                            logger.info(
+                                "Genbuilder.run: service_site_reserve: unplaced={}, reserved sites={}",
+                                unplaced_names, len(sites),
+                            )
+                            if sites:
+                                cut_blocks = res_blocks.copy()
+                                site_union = _uu(sites)
+                                cut_blocks["geometry"] = [
+                                    g.difference(site_union) for g in cut_blocks.geometry
+                                ]
+                                blocks2, plots2, buildings2 = await self.residential_buildings_generator.run(
+                                    mode="residential",
+                                    blocks=cut_blocks,
+                                    la_target=res_la_target,
+                                    density_scenario=res_density_scenario,
+                                    default_floor_group=res_default_fg,
+                                    floors_avg_by_zone={
+                                        "residential": floors_avg_by_zone["residential"]
+                                    }
+                                    if "residential" in floors_avg_by_zone
+                                    else None,
+                                    max_buildings=res_buildings_limit,
+                                )
+                                blocks2 = blocks2.copy()
+                                blocks2["geometry"] = [
+                                    g.union(_uu([x for x in sites if x.intersects(g.buffer(1.0))] or [g]))
+                                    if g is not None and not g.is_empty else g
+                                    for g in blocks2.geometry
+                                ]
+                                services2 = await self.residential_service_generator.generate_services(
+                                    blocks2, plots2, buildings2, service_normatives, utm
+                                )
+                                diag2 = services2.attrs.get("service_diagnostics", {})
+                                logger.info(
+                                    "Genbuilder.run: service_site_reserve second layout: sites={} unplaced={} buildings={}",
+                                    [s.bounds for s in sites], diag2.get("unplaced_by_reason"), len(buildings2),
+                                )
+                                if diag2.get("services_unplaced", 99) < service_diagnostics["services_unplaced"]:
+                                    logger.info("Genbuilder.run: service_site_reserve layout accepted")
+                                    res_blocks_out, res_plots, res_buildings = blocks2, plots2, buildings2
+                                    residential_services = services2
+                                    service_diagnostics.update(diag2)
+                                    service_diagnostics["service_site_reserve"] = "applied"
+                                    if diag2.get("services_unplaced", 0) == 0:
+                                        service_diagnostics.update(status="completed", warning=None)
+                                else:
+                                    logger.info("Genbuilder.run: service_site_reserve layout rejected (no gain)")
+                                    service_diagnostics["service_site_reserve"] = "rejected"
                     else:
                         logger.info(
                             "Genbuilder.run: residential services not generated "

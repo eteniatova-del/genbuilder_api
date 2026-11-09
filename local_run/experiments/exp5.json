@@ -1,0 +1,34 @@
+{
+  "name": "Эксперимент 5: 17 000 жителей, стандарт, смешанная парковка вдоль проездов",
+  "seed": 7,
+  "residents": 17000,
+  "density_scenario": "min",
+  "default_floor_group": "medium",
+  "floors_group_by_block": [
+    "high",
+    "medium"
+  ],
+  "generation_parameters_override": {
+    "landscape_enabled": true,
+    "roads_enabled": true,
+    "road_style": "minimal",
+    "shrubs_enabled": true,
+    "shrub_wall_belt": true,
+    "shrub_parking_hedge": true,
+    "shrub_species": [
+      "spirea",
+      "cotoneaster",
+      "barberry",
+      "lilac",
+      "rose"
+    ],
+    "persons_per_apartment": 3.0,
+    "norm_mode": "extended",
+    "parking_type": "mixed",
+    "parking_layout": "along_roads",
+    "tree_crown_d": 15.0,
+    "floor_height_m": 3.0,
+    "housing_class": "standard"
+  },
+  "qgis_scale": 1000
+}

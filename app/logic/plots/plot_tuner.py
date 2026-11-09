@@ -221,6 +221,10 @@ class PlotTuner:
         max_footprints: dict[int, float] = {}
 
         inner_border = self.generation_parameters.INNER_BORDER
+        fronts_raw: dict[int, float] = {}
+        depths_raw: dict[int, float] = {}
+        reserve = bool(getattr(self.generation_parameters, "fire_corridor_reserve", False))
+        floor_h = float(getattr(self.generation_parameters, "floor_height_m", 3.0))
         max_coverage = self.generation_parameters.MAX_COVERAGE
 
         for idx, row in group.iterrows():
@@ -246,6 +250,8 @@ class PlotTuner:
 
             fronts_eff[idx] = eff_front
             depths_eff[idx] = eff_depth
+            fronts_raw[idx] = front
+            depths_raw[idx] = depth
             max_footprints[idx] = max_coverage * area
 
         self.options_per_plot = {}
@@ -282,16 +288,26 @@ class PlotTuner:
                     if footprint <= 0 or footprint > max_fp:
                         continue
 
-                    fits_by_dims = (L <= eff_front and W <= eff_depth) or (
-                        L <= eff_depth and W <= eff_front
-                    )
-                    if not fits_by_dims:
-                        continue
+                    if not reserve:
+                        fits_by_dims = (L <= eff_front and W <= eff_depth) or (
+                            L <= eff_depth and W <= eff_front
+                        )
+                        if not fits_by_dims:
+                            continue
 
                     for H in building_params.building_height:
                         H = float(H)
                         if H < 1:
                             continue
+
+                        if reserve:
+                            # отступ резервирует коридор проезда по высоте здания (corridors.py)
+                            from app.logic.corridors import corridor_margin
+                            brd = max(inner_border, corridor_margin(H * floor_h))
+                            ef = max(fronts_raw.get(idx, 0.0) - 2 * brd, 0.0)
+                            ed = max(depths_raw.get(idx, 0.0) - 2 * brd, 0.0)
+                            if not ((L <= ef and W <= ed) or (L <= ed and W <= ef)):
+                                continue
 
                         living = footprint * H * building_params.la_coef
                         if living <= 0:

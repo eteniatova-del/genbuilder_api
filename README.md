@@ -145,3 +145,21 @@ mc ilm rule add --expire-days 30 <alias>/genbuilder
 The frontend must treat a `404` from `/files/{slot}/{result_id}` as an expected
 outcome when reading an old chat. See
 [the frontend API guide](docs/frontend-api-guide.md#5-геослои-подложка-и-ссылки-в-истории).
+
+## Fire-corridor reserve and service-site reserve (opt-in, `feature/corridors-service-reserve`)
+
+All new `GenParams` fields are **off by default**, so existing behaviour is unchanged.
+
+| Parameter | Effect |
+|---|---|
+| `fire_corridor_reserve` | Each residential building is set back from its plot edge by `m(h) = wall gap(h) + fire road width(h) / 2` (`app/logic/corridors.py`, constants from `RoadParams`; SP 4.13130.2013 п. 8.1.4, 8.1.6), so a fire road fits between neighbouring buildings. |
+| `fire_corridor_reserve_services` | With the reserve on, also keep service buildings away from residential ones by the reserved corridor (default `true`). |
+| `service_exclude_unservable_courts` | Drops service projects whose courtyard notch cannot take a fire road (SP 4.13130 п. 8.1.9). |
+| `service_site_reserve` | If some service types found no space, housing is generated again on blocks with a site cut out for the missing service (`app/logic/service_reserve.py`); the second layout is kept only if it places more service types. |
+| `service_grid_fallback` | If random sampling (200 attempts) finds no service plot, scan a 5 m grid with the project's smallest plot. |
+
+Known limits: the road checks and the corridor reserve share the same constants (`RoadParams`), so zero violations shows consistency with the checks, not independent proof of compliance; the best configuration for 17 000 residents on site 1 still leaves 1–5 road-check violations depending on `seed`; `roads.py` may raise `GEOSException` on some seeds.
+
+## Standalone run without UrbanDB (`local_run/`)
+
+`local_run/` runs the full pipeline on site 1 (blocks B015 + B019) from files only; see [local_run/README.md](local_run/README.md).
