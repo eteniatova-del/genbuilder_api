@@ -40,13 +40,15 @@ for name, color in {layers}:
     path = os.path.join(D, name + ".geojson")
     if not os.path.exists(path):
         continue
+    if name == "greenery":
+        path = os.path.join(D, "lawns.geojson")
     lyr = QgsVectorLayer(path, name, "ogr")
     if not lyr.isValid():
         continue
     if name == "greenery":
         lyr.setSubsetString("kind = 'lawn'")
         lyr.renderer().setSymbol(QgsFillSymbol.createSimple({{"color": color, "outline_style": "no"}}))
-        trees = QgsVectorLayer(path, "trees", "ogr")
+        trees = QgsVectorLayer(os.path.join(D, "plants.geojson"), "trees", "ogr")
         trees.setSubsetString("kind = 'tree'")
         sym = QgsMarkerSymbol.createSimple({{"name": "circle", "color": "#4f9a3a", "outline_color": "#2f6a22"}})
         sym.setSizeUnit(QgsUnitTypes.RenderMapUnits)
@@ -55,7 +57,7 @@ for name, color in {layers}:
         trees.renderer().setSymbol(sym)
         project.addMapLayer(trees)
         layers.append(trees)
-        shr = QgsVectorLayer(path, "shrubs", "ogr")
+        shr = QgsVectorLayer(os.path.join(D, "plants.geojson"), "shrubs", "ogr")
         shr.setSubsetString("kind = 'shrub'")
         ssym = QgsMarkerSymbol.createSimple({{"name": "circle", "color": "#7fb04a", "outline_color": "#4d7a26"}})
         ssym.setSizeUnit(QgsUnitTypes.RenderMapUnits)
@@ -128,6 +130,10 @@ def main(argv=None):
         if fc and fc.get("features"):
             (out / (name + ".geojson")).write_text(json.dumps(fc, ensure_ascii=False), encoding="utf-8")
             used.append((name, color))
+    greenery = data.get("generated_greenery", {}).get("features", [])
+    for filename, kinds in (("lawns", {"Polygon", "MultiPolygon"}), ("plants", {"Point", "MultiPoint"})):
+        collection = {"type": "FeatureCollection", "features": [f for f in greenery if f["geometry"]["type"] in kinds]}
+        (out / (filename + ".geojson")).write_text(json.dumps(collection, ensure_ascii=False), encoding="utf-8")
     (out / "open_in_qgis.py").write_text(
         QGIS_TEMPLATE.format(scale=a.scale, crown=a.crown, crs=a.crs, out_dir=str(out.resolve()), layers=repr(used)), encoding="utf-8")
     print("Слои:", ", ".join(n for n, _ in used), "| масштаб 1:%d" % a.scale)

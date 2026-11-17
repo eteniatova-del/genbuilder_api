@@ -38,14 +38,14 @@ def build(exp):
     for name, color in [('buildings', '#d99a6c'), ('greenery', '#e3efd6'), ('parking', '#8fb4e8'), ('roads', '#555555')]:
         path = os.path.join(D, name + '.geojson')
         if name == 'greenery':
-            lawn = QgsVectorLayer(path, 'greenery', 'ogr'); lawn.setSubsetString("kind = 'lawn'")
+            lawn = QgsVectorLayer(os.path.join(D, 'lawns.geojson') if os.path.exists(os.path.join(D, 'lawns.geojson')) else path, 'greenery', 'ogr'); lawn.setSubsetString("kind = 'lawn'")
             lawn.setRenderer(lawn.renderer().clone()); lawn.renderer().setSymbol(QgsFillSymbol.createSimple({'color': color, 'outline_style': 'no'}))
             L['greenery'] = lawn
-            tr = QgsVectorLayer(path, 'trees', 'ogr'); tr.setSubsetString("kind = 'tree'")
+            tr = QgsVectorLayer(os.path.join(D, 'plants.geojson') if os.path.exists(os.path.join(D, 'plants.geojson')) else path, 'trees', 'ogr'); tr.setSubsetString("kind = 'tree'")
             s = QgsMarkerSymbol.createSimple({'name': 'circle', 'color': '#4f9a3a', 'outline_color': '#2f6a22'})
             s.setSizeUnit(QgsUnitTypes.RenderMapUnits); s.setSize(CROWN); s.setOpacity(0.55)
             tr.renderer().setSymbol(s); L['trees'] = tr
-            sh = QgsVectorLayer(path, 'shrubs', 'ogr'); sh.setSubsetString("kind = 'shrub'")
+            sh = QgsVectorLayer(os.path.join(D, 'plants.geojson') if os.path.exists(os.path.join(D, 'plants.geojson')) else path, 'shrubs', 'ogr'); sh.setSubsetString("kind = 'shrub'")
             ss = QgsMarkerSymbol.createSimple({'name': 'circle', 'color': '#7fb04a', 'outline_color': '#4d7a26'})
             ss.setSizeUnit(QgsUnitTypes.RenderMapUnits); ss.setSize(1.5)
             ss.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.PropertySize, QgsProperty.fromField('crown_d_m'))

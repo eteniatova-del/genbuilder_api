@@ -62,7 +62,7 @@ class RoadParams:
     fire_two_sides_f13_m: float = 28.0        # п. 8.1.1 а): многоквартирные жилые Ф1.3 высотой 28 м и более: две продольные стороны
     fire_two_sides_public_m: float = 18.0     # п. 8.1.1 а): Ф1.2, Ф2.1, Ф2.2, Ф3, Ф4.2-4.4 высотой 18 м и более: две продольные стороны
     park_link_tol_m: float = 0.3              # зазор между пятном парковки и проездом, при превышении которого достраивается съезд, м
-    park_link_max_m: float = 12.0             # ASSUMPTION: максимальная длина достраиваемого съезда к пятну, м
+    park_link_max_m: float = 25.0             # ASSUMPTION: максимальная длина достраиваемого съезда к пятну, м
     fire_all_sides_area_m2: float = 10000.0  # п. 8.1.1: площадь застройки более 10 000 м2 — со всех сторон
     fire_all_sides_width_m: float = 100.0     # п. 8.1.1: ширина более 100 м — со всех сторон (ширина = меньшая сторона, допущение)
     corner_radius_main_m: float = 50.0        # НОРМА: наименьший радиус кривых в плане основного проезда, СП 42.13330.2026 табл. 8.9 (0 — без закруглений)
@@ -797,6 +797,20 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
                     sq = c_
                     break
         if sq is None:
+            # A coarse routing grid can miss a valid 15 m square between
+            # parking patches. Refine placement without shrinking the square.
+            near = road_u.intersection(Point(x, y).buffer(p.turnaround_reach))
+            search_reach = 2 * reach
+            near = road_u.intersection(Point(x, y).buffer(search_reach))
+            offsets = sorted(((dx, dy) for dx in np.arange(-search_reach, search_reach + 0.01, 1.0)
+                              for dy in np.arange(-search_reach, search_reach + 0.01, 1.0)),
+                             key=lambda xy: xy[0] ** 2 + xy[1] ** 2)
+            for dx, dy in offsets:
+                candidate = box(x + dx - h, y + dy - h, x + dx + h, y + dy + h)
+                if _fits(candidate) and candidate.intersection(near).area >= p.secondary_width ** 2:
+                    sq = candidate
+                    break
+        if sq is None:
             sq = box(x - h, y - h, x + h, y + h).difference(bu)
             if pu is not None:
                 sq = sq.difference(pu)
@@ -871,23 +885,43 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
             # кандидаты: точки кромки пятна с шагом 2,5 м -> ближайшая точка сети; берётся ближайший допустимый съезд
             ring_ = pg_.exterior
             cand_ = []
+            edges = []
+            for part in (net_r.geoms if hasattr(net_r, "geoms") else [net_r]):
+                for ring in [part.exterior, *part.interiors]:
+                    coords = list(ring.coords)
+                    edges.extend(LineString([x, y]) for x, y in zip(coords, coords[1:]))
+            edges = [edge for edge in edges if edge.distance(pg_) <= p.park_link_max_m]
             for t_ in np.arange(0.0, ring_.length, 2.5):
                 a_ = ring_.interpolate(float(t_))
-                b_ = nearest_points(net_r, a_)[0]
-                dd_ = a_.distance(b_)
-                if 0.05 < dd_ <= p.park_link_max_m:
-                    cand_.append((dd_, a_, b_))
+                # The nearest edge may be blocked by a building or another parking
+                # patch. Consider each nearby road edge, not just the global nearest.
+                for edge in edges:
+                    b_ = nearest_points(edge, a_)[0]
+                    dd_ = a_.distance(b_)
+                    if 0.05 < dd_ <= p.park_link_max_m:
+                        cand_.append((dd_, a_, b_))
             cand_.sort(key=lambda t: t[0])
             lk = None
-            for dd_, a_, b_ in cand_[:40]:
-                ux, uy = (a_.x - b_.x) / dd_, (a_.y - b_.y) / dd_
-                lk_ = LineString([(b_.x - ux * 0.5, b_.y - uy * 0.5), (a_.x, a_.y)]).buffer(p.secondary_width / 2.0, cap_style=2).difference(pg_)   # торец съезда не заходит в своё пятно
+            routes = []
+            for dd_, a_, b_ in cand_:
+                routes.extend([
+                    LineString([(b_.x, b_.y), (a_.x, a_.y)]),
+                    LineString([(b_.x, b_.y), (b_.x, a_.y), (a_.x, a_.y)]),
+                    LineString([(b_.x, b_.y), (a_.x, b_.y), (a_.x, a_.y)]),
+                ])
+            routes.sort(key=lambda route: route.length)
+            for route in routes:
+                if route.length > p.park_link_max_m:
+                    continue
+                lk_ = route.buffer(p.secondary_width / 2.0, cap_style=3, join_style=2).difference(pg_)
+                if not block_r.buffer(1e-7).covers(lk_):
+                    continue
                 lk_n = lk_.difference(net_r)
                 if lk_.intersection(bu).area > 1e-6:
                     continue
                 if (low_u is not None and lk_n.distance(low_u) < p.wall_gap_low[0] - 1e-6) or \
                         (tall_u is not None and lk_n.distance(tall_u) < p.wall_gap_high[0] - 1e-6):
-                    continue          # съезд не ближе нормативного отступа до стены (5 м; выше 28 м — 8 м)
+                    continue
                 if pu is not None and lk_.difference(pg_.buffer(0.05)).intersection(pu).area > 1e-6:
                     continue
                 lk = lk_
@@ -912,6 +946,15 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
             keep_.append(g_)
         if len(keep_) != len(parts_):
             c_["geometry"] = unary_union(keep_) if keep_ else c_["geometry"].difference(c_["geometry"])
+    # Buffering street endpoints and rounding junctions can protrude outside
+    # the input territory. Preserve the street contact at its boundary.
+    from app.common.geometry_output import polygonal_valid
+    for c in carriageways:
+        c["geometry"] = polygonal_valid(c["geometry"]).intersection(block)
+        c["geometry"] = polygonal_valid(c["geometry"])
+    carriageways = [c for c in carriageways if not c["geometry"].is_empty]
+    turn = [polygonal_valid(polygonal_valid(g).intersection(block)) for g in turn]
+    turn = [g for g in turn if not g.is_empty]
     diag["max_dead_end_m"] = round(max([t for _, t, _ in final] or [0.0]), 1)
     diag["through_links_added"] = len(extra)
     diag["turnarounds"] = len(turn)

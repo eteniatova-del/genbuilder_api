@@ -1007,6 +1007,11 @@ class Genbuilder:
             greenery_gdf = await asyncio.to_thread(landscape["greenery"].to_crs, 4326)
             parking_gdf = await asyncio.to_thread(landscape["parking"].to_crs, 4326)
             roads_gdf = await asyncio.to_thread(landscape["roads"].to_crs, 4326)
+            # Coordinate transformation can turn touching rings into tiny
+            # self-intersections; validate the actual exported coordinates.
+            from app.common.geometry_output import valid_output
+            for frame in (greenery_gdf, parking_gdf, roads_gdf):
+                frame.geometry = frame.geometry.map(valid_output)
             landscape_payload = {
                 "generated_greenery": json.loads(greenery_gdf.to_json()),
                 "generated_parking": json.loads(parking_gdf.to_json()),
