@@ -25,12 +25,24 @@ from math import atan2, cos, degrees, hypot, pi, sin
 
 import numpy as np
 import shapely
+import shapely.errors
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 from shapely import contains_xy
 from shapely.affinity import rotate
 from shapely.geometry import LineString, Point, box
 from shapely.ops import nearest_points, unary_union
+
+def _union_safe(geoms):
+    """unary_union, устойчивый к ошибкам топологии GEOS (TopologyException на почти совпадающих рёбрах после
+    поворота систем координат): при сбое геометрии исправляются и округляются до 1 мм, объединение повторяется."""
+    geoms = [g for g in geoms if g is not None and not g.is_empty]
+    try:
+        return unary_union(geoms)
+    except shapely.errors.GEOSException:
+        fixed = [shapely.set_precision(shapely.make_valid(g), 0.001) for g in geoms]
+        return unary_union([g for g in fixed if not g.is_empty])
+
 
 EDU_SERVICES = ("школа", "детский сад")
 _DIRS = ((1, 0), (0, 1), (-1, 0), (0, -1))     # (dx, dy) в ячейках: +x, +y, -x, -y
@@ -403,24 +415,36 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
         tree = cKDTree(cell_xy)
 
         def ring_d(i):
-            """Расстояние оси подъезда от стены: середина нормативного диапазона, но не ближе границы запретной зоны
-            (она включает запас на угол проезда), иначе вдоль стены нет ни одной разрешённой ячейки."""
+            """Расстояние от стены до контура, по которому ищутся ячейки растра для подъезда: не ближе границы запретной
+            зоны (она включает запас на угол проезда наибольшей ширины), иначе вдоль стены нет ни одной разрешённой ячейки.
+            Используется только для связности сети; положение рисуемого подъезда задаёт draw_d."""
             lo_ = (p.wall_gap_high[0] if heights[i] > p.high_building_m else p.wall_gap_low[0]) + half_w + p.cell * 0.5
             return max(_gap_mid(heights[i], p) + fw[i] / 2.0, lo_)
 
+        def draw_d(i):
+            """Расстояние оси рисуемого подъезда от стены: середина нормативного интервала расстояния от внутреннего края
+            проезда до стены (СП 4.13130.2013 п. 8.1.6) плюс половина ширины проезда этого здания (п. 8.1.4).
+            До исправления 20.11.2026 подъезд рисовался на расстоянии ring_d, и внутренний край проезда оказывался
+            дальше верхней границы п. 8.1.6 на 0,4–1,4 м."""
+            return min(_gap_mid(heights[i], p) + fw[i] / 2.0, ring_d(i))
+
         def ring_samples(i):
-            """Точки контура здания, смещённого на расстояние подъезда (внешний контур), и ближайшие разрешённые ячейки."""
-            target = ring_d(i)
+            """Точки рисуемого контура подъезда (смещённый контур здания на draw_d) и ближайшие разрешённые ячейки,
+            найденные по соответствующим точкам контура ring_d."""
+            target, target_draw = ring_d(i), draw_d(i)
             if p.smooth_tol_m and p.smooth_tol_m > 0:     # зубчатый контур здания не переносим на проезд: берём слегка раздутый, спрямлённый контур
                 base = bld_r[i].buffer(p.cell, join_style=2).simplify(p.smooth_tol_m * 0.75)
                 ring = base.buffer(max(target - p.cell, 0.0), join_style=2).exterior
+                ring_draw = base.buffer(max(target_draw - p.cell, 0.0), join_style=2).exterior
             else:
                 ring = bld_r[i].buffer(target, join_style=2).exterior
-            n_s = max(8, int(ring.length / (p.cell * 0.5)))
-            pts_ = np.array([ring.interpolate(k * ring.length / n_s).coords[0] for k in range(n_s)])
-            dd, ii = tree.query(pts_)
+                ring_draw = bld_r[i].buffer(target_draw, join_style=2).exterior
+            n_s = max(8, int(ring_draw.length / (p.cell * 0.5)))
+            pts_ = np.array([ring_draw.interpolate(k * ring_draw.length / n_s).coords[0] for k in range(n_s)])
+            look_ = np.array([ring.interpolate(ring.project(Point(*xy_))).coords[0] for xy_ in pts_])
+            dd, ii = tree.query(look_)
             cells_ = np.where(dd <= p.cell * 1.0, ii, -1)
-            return pts_, cells_, ring.length / n_s
+            return pts_, cells_, ring_draw.length / n_s, look_
 
         def bridge(a_c, b_c, mask):
             """Путь между ячейками внутри маски (полосы вдоль здания); None, если не связаны."""
@@ -448,7 +472,7 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
         def side_path(i, edge, slack, samples):
             """Цепочка ячеек вдоль одной стороны здания i по смещённому контуру; (ячейки, охват 0..1)."""
             p0, u, length, nrm = edge
-            pts_, cells_, step_ = samples
+            pts_, cells_, step_, look_ = samples
             rel = pts_ - p0
             t = rel @ u
             sd = rel @ nrm
@@ -474,7 +498,7 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
                     continue
                 cur.append(tuple(pts_[k]))
                 found += 1
-                nz.setdefault(c_, []).append(pts_[k])
+                nz.setdefault(c_, []).append(look_[k])     # подводящие проезды остаются на контуре ячеек (ring_d), к стене смещается только подъезд
                 if not seq or seq[-1] != c_:
                     seq.append(c_)
             if len(cur) >= 2:
@@ -745,8 +769,11 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
         lines_by_w.setdefault(fw[i_], []).append(LineString(cc_))
     carriageways = []
     road_polys = []
+    # зона ближе минимального расстояния до стен (СП 4.13130.2013 п. 8.1.6: 5 м, выше 28 м: 8 м): торцы и скругления
+    # подводящих проездов в неё не заходят (исправление 20.11.2026; ось подъезда вдоль стены лежит дальше этой зоны)
+    walls_lo = _union_safe([g.buffer(p.wall_gap_low[0] + 0.05) for g in low] + [g.buffer(p.wall_gap_high[0] + 0.05) for g in tall])   # +5 см: запас на аппроксимацию скруглений буфера
     for w, segs in sorted(lines_by_w.items()):
-        poly = unary_union([sg.buffer(w / 2.0, cap_style=3, join_style=2) for sg in segs]).difference(bu)
+        poly = _union_safe([sg.buffer(w / 2.0, cap_style=3, join_style=2) for sg in segs]).difference(bu).difference(walls_lo)
         if pu is not None:
             poly = poly.difference(pu)
         road_polys.append(poly)
@@ -767,7 +794,7 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
     reach = max(p.turnaround_reach, h)
     cands_far = sorted(((dx, dy) for dx in np.arange(-reach, reach + 1e-6, p.cell) for dy in np.arange(-reach, reach + 1e-6, p.cell)),
                        key=lambda t: hypot(*t))
-    road_u = unary_union(road_polys) if road_polys else Point(0, 0).buffer(0)
+    road_u = _union_safe(road_polys) if road_polys else Point(0, 0).buffer(0)
     turn, turn_r = [], []
     for lf, total, chain in final:
         x, y = cell_xy[lf]
@@ -855,7 +882,7 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
         # закругление кромки на примыканиях: «замыкание» объединённой сети радиусом r; берутся только небольшие
         # заполнения во внутренних углах (не мосты между параллельными проездами) и не внутри зданий и парковок
         r_k = p.kerb_radius_m
-        allr = unary_union(list(road_polys) + turn_r)
+        allr = _union_safe(list(road_polys) + turn_r)
         closed = allr.buffer(r_k, join_style=1).buffer(-r_k, join_style=1)
         walls_min = unary_union([g.buffer(p.wall_gap_low[0]) for g in low] + [g.buffer(p.wall_gap_high[0]) for g in tall])
         fill = closed.difference(allr).difference(walls_min)      # заполнение не ближе нормативного отступа до стен
@@ -867,12 +894,12 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
             k_best = min(range(len(carriageways)), key=lambda k: carriageways[k]['geometry'].distance(Rinv(g))) if carriageways else None
             if k_best is None:
                 continue
-            carriageways[k_best]["geometry"] = carriageways[k_best]["geometry"].union(Rinv(g))
+            carriageways[k_best]["geometry"] = _union_safe([carriageways[k_best]["geometry"], Rinv(g)])
     # парковочные пятна: подводящий проезд строится до ячейки растра и может не доходить до кромки пятна;
     # достраивается короткий съезд (ширина второстепенного проезда) от ближайшей точки сети до кромки пятна
     diag["parking_links"], diag["parking_unlinked"] = 0, []
     if pat_r and carriageways:
-        net_r = unary_union([R(c["geometry"]) for c in carriageways] + turn_r)
+        net_r = _union_safe([R(c["geometry"]) for c in carriageways] + turn_r)
         low_u = unary_union(low) if low else None
         tall_u = unary_union(tall) if tall else None
         for k_, pg_ in enumerate(pat_r):
@@ -887,6 +914,8 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
             cand_ = []
             edges = []
             for part in (net_r.geoms if hasattr(net_r, "geoms") else [net_r]):
+                if part.geom_type != "Polygon":          # линейные остатки объединения не дают кромки сети
+                    continue
                 for ring in [part.exterior, *part.interiors]:
                     coords = list(ring.coords)
                     edges.extend(LineString([x, y]) for x, y in zip(coords, coords[1:]))
@@ -930,7 +959,7 @@ def generate_roads(block, buildings: list, floors: list, services: list | None =
                 diag["parking_unlinked"].append({"patch": k_, "gap_m": round(float(d_), 1)})
                 continue
             carriageways.append({"width": p.secondary_width, "class": "secondary", "geometry": Rinv(lk)})   # перекрывается с сетью на 0,5 м: съезд не отрывается
-            net_r = net_r.union(lk)
+            net_r = _union_safe([net_r, lk])
             diag["parking_links"] += 1
     # оторванные обрезки (остатки после вычитания зданий и парковок) площадью меньше 3 м² убираются: проезд из них не состоит
     all_geoms = [c["geometry"] for c in carriageways] + list(turn)
